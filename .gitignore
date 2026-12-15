@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+*.pyc
+todo.md
+dist/
+build/
+*.egg-info/
+*.local.md
+*.local.txt

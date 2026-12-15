@@ -1,0 +1,19 @@
+[build-system]
+requires = ["uv_build>=0.13,<0.14"]
+build-backend = "uv_build"
+
+[project]
+name = "sshift"
+version = "0.1.0"
+description = "Local echo for interactive agent terminals"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+dependencies = ["pyte==0.8.2"]
+
+[project.scripts]
+sshift = "sshift.cli:main"
+
+[tool.uv.build-backend]
+module-root = ""
