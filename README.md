@@ -15,7 +15,7 @@ machine needs the selected CLI on its non-interactive PATH. No remote helper
 or terminal manager is required.
 
 ```sh
-pipx install 'git+https://github.com/deadpool-cant-die/sshift.git@v0.1.0'
+pipx install 'git+https://github.com/justn-hyeok/sshift.git@v0.1.0'
 sshift --help
 ```
 
