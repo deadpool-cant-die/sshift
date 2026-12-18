@@ -1,4 +1,6 @@
+import json
 import unittest
+from pathlib import Path
 
 from sshift.agy import BEGIN, END
 from sshift.prediction import make_view
@@ -108,3 +110,31 @@ class Privacy(unittest.TestCase):
         self.assertEqual(view.key(b"~", COLS), b"")
         view.screen(b"\033[10;1H\n\033[2;3H", COLS)
         self.assertIn(b"x", view.key(b"x", COLS))
+
+    def test_credential_and_code_context(self):
+        cases = json.loads((Path(__file__).parent / "rust/credential_cases.json").read_text())
+        for label in cases["block"]:
+            with self.subTest(label=label):
+                view = start("codex")
+                view.screen(b"\033[1;1H" + label.encode() + b"\033[4;3H", COLS)
+                self.assertEqual(view.key(b"x", COLS), b"")
+        for code in cases["allow"]:
+            view = start("codex")
+            view.screen(redraw("codex", code), COLS)
+            self.assertIn(b"x", view.key(b"x", COLS))
+        for app in SCREENS:
+            self.assertEqual(start(app).key(b"password: example", COLS), b"")
+
+    def test_resize_keeps_visible_label(self):
+        for app, frame in SCREENS.items():
+            view = start(app)
+            view.screen(b"\033[2;1HPassword:", COLS)
+            view.clear()
+            view.resize(ROWS, COLS + 1)
+            view.screen(frame.replace(b"\033[2J", b""), COLS + 1)
+            self.assertEqual(view.key(b"x", COLS + 1), b"")
+
+    def test_claude_needs_footer(self):
+        view = make_view("claude", "auto", ROWS, COLS)
+        view.screen(redraw("claude").replace(b"? for shortcuts", b""), COLS)
+        self.assertEqual(view.key(b"x", COLS), b"")

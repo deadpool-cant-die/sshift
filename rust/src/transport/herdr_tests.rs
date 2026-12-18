@@ -89,7 +89,13 @@ fn revoke_before_the_next_key_even_without_a_timer_tick() {
     std::fs::remove_file(link.views[&2].permit.as_ref().unwrap()).unwrap();
     link.frame(false, 2, DATA, b"Q");
     assert!(!link.local.contains(&b'Q'));
-    assert!(link.views[&2].preview.is_none());
+    assert!(!link.views[&2].enabled);
+    assert!(link.views[&2]
+        .preview
+        .as_ref()
+        .unwrap()
+        .deadline()
+        .is_none());
 }
 
 #[test]
@@ -114,7 +120,8 @@ fn first_codex_paint_waits_for_the_complete_prompt() {
     let _grant = attach(&mut link);
     let view = link.views.get_mut(&2).unwrap();
     view.agent = Agent::Codex;
-    view.reset(true);
+    view.preview = None;
+    view.resize();
     let prompt = "\x1b[6;1H? for shortcuts\x1b[4;1H› Ask Codex to do anything\x1b[4;3H\x1b[?2026l";
     let snapshot = format!("{prompt}\x1b[=5;1u\x1b[?9001l\x1b[?2026h\x1b[1;1H\x1b[J");
     link.frame(true, 2, DATA, snapshot.as_bytes());
@@ -146,7 +153,8 @@ fn interrupted_snapshot_is_forwarded_once() {
         let _grant = attach(&mut link);
         let view = link.views.get_mut(&2).unwrap();
         view.agent = Agent::Codex;
-        view.reset(true);
+        view.preview = None;
+        view.resize();
         let prefix = b"\x1b[?2026h\x1b[1;1H\x1b[J";
         link.frame(true, 2, DATA, prefix);
         let mut expected = Queue::new();
@@ -216,7 +224,7 @@ fn timeout_and_live_disable_preserve_credit() {
     l.frame(false, 2, DATA, b"y");
     assert_eq!(l.local.len(), before);
     assert_eq!(l.views[&2].extra as usize, before - frame.len() - 3 * 9);
-    assert!(l.views[&2].preview.is_none());
+    assert!(!l.views[&2].enabled);
 }
 
 #[test]
@@ -264,11 +272,10 @@ fn repeated_echo_and_reattach() {
 fn unframed_machine_probe() {
     let mut link = Link::default();
     for incoming in [false, true] {
-        let mut framed = false;
         let mut packet = b"{\"id\":1,\"result\":{}}\n".to_vec();
         let original = packet.clone();
-        link.parse(incoming, &mut packet, &mut framed).unwrap();
-        assert!(!framed);
+        link.parse(incoming, &mut packet).unwrap();
+        assert!(!link.framed[usize::from(incoming)]);
         assert_eq!(if incoming { &link.local } else { &link.remote }, &original);
     }
 }
@@ -279,14 +286,13 @@ fn fragmented_hello_and_frame() {
     let mut raw = Queue::from(b"{\"id\":1,\"result\":{\"framed\":true}}\n".to_vec());
     send(&mut raw, 7, DATA, b"\xff\x00\n");
     let mut buf = Vec::new();
-    let mut framed = false;
     for &byte in &raw {
         buf.push(byte);
-        link.parse(true, &mut buf, &mut framed).unwrap();
+        link.parse(true, &mut buf).unwrap();
     }
     assert_eq!(link.local, raw);
     assert!(buf.is_empty());
-    assert!(link.parse(true, &mut vec![255; 9], &mut framed).is_err());
+    assert!(link.parse(true, &mut vec![255; 9]).is_err());
 }
 
 #[test]
@@ -335,5 +341,61 @@ fn idle_grant_revocation_restores_draft_by_the_next_scan() {
     std::fs::remove_file(link.views[&2].permit.as_ref().unwrap()).unwrap();
     link.tick(next, later);
     assert!(!link.local.is_empty());
-    assert!(link.views[&2].preview.is_none());
+    assert!(!link.views[&2].enabled);
+    assert!(link.views[&2]
+        .preview
+        .as_ref()
+        .unwrap()
+        .deadline()
+        .is_none());
+}
+
+#[test]
+fn label_before_grant() {
+    partial_repaint(false);
+}
+#[test]
+fn label_before_resize() {
+    partial_repaint(true);
+}
+
+fn partial_repaint(resize: bool) {
+    let mut link = Link::default();
+    let grant = attach(&mut link);
+    let path = grant.0.join("t2-123.preview");
+    if !resize {
+        std::fs::remove_file(&path).unwrap();
+    }
+    link.frame(true, 2, DATA, b"\x1b[2;1HPassword:");
+    if resize {
+        link.frame(false, 2, RESIZE, &[81, 0, 10, 0]);
+    } else {
+        std::fs::write(&path, b"").unwrap();
+    }
+    let frame = "\x1b[3;1H────────\x1b[5;1H────────\x1b[6;1H? for shortcuts\x1b[4;1H❯ ";
+    link.frame(true, 2, DATA, frame.as_bytes());
+    link.local.clear();
+    link.frame(false, 2, DATA, b"q");
+    assert!(
+        link.local.is_empty(),
+        "preview exposed after resize={resize}"
+    );
+    link.frame(true, 2, DATA, b"\x1b[2J");
+    link.frame(true, 2, DATA, frame.as_bytes());
+    link.local.clear();
+    link.frame(false, 2, DATA, b"x");
+    assert_eq!(link.local.back(), Some(&b'x'));
+}
+
+#[test]
+fn rejected_hello_allows_unframed_retry() {
+    let mut link = Link::default();
+    let hello = b"{\"method\":\"hello\",\"id\":1,\"params\":{\"framed\":true}}\n";
+    let rejected = b"{\"id\":1,\"error\":{\"message\":\"unsupported\"}}\n";
+    let retry = b"{\"method\":\"hello\",\"id\":2,\"params\":{}}\n";
+    link.parse(false, &mut hello.to_vec()).unwrap();
+    link.parse(true, &mut rejected.to_vec()).unwrap();
+    link.parse(false, &mut retry.to_vec()).unwrap();
+    assert_eq!(link.remote, [hello.as_slice(), retry].concat());
+    assert_eq!(link.local, rejected.as_slice());
 }

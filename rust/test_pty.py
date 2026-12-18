@@ -33,11 +33,12 @@ def peer():
         assert data == KEYS
         os.write(1, b"received")
         return
-    wanted = KEYS + MOTION + b"Z?"
+    wanted = b"\r" + KEYS + MOTION + b"Z?"
     data = bytearray()
     while len(data) < len(wanted):
         data.extend(os.read(0, 128))
     assert data == wanted
+    signal.signal(signal.SIGWINCH, lambda *_: os.write(1, frame.encode()))
     os.write(1, b"\033[2;1HPassword:\033[4;3H")
     assert os.read(0, 1) == b"Q"
     os.write(1, b"\033[2J" + frame.encode())
@@ -81,6 +82,8 @@ def exercise(binary, path, agent):
                           stdin=slave, stdout=slave, stderr=slave) as child:
         try:
             expect(master, b"\033[4;3H")
+            os.write(master, b"\r")
+            assert not select.select([master], [], [], 0.1)[0]
             os.write(master, KEYS)
             expect(master, KEYS)
             if agent == "codex":
@@ -94,6 +97,9 @@ def exercise(binary, path, agent):
             expect(master, b"Z")
             os.write(master, b"?")
             expect(master, b"Password:\033[4;3H")
+            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 121, 0, 0))
+            child.send_signal(signal.SIGWINCH)
+            expect(master, b"\033[4;3H")
             os.write(master, b"Q")
             assert b"Q" not in expect(master, b"\033[4;3H")
             child.send_signal(signal.SIGUSR1)

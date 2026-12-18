@@ -16,8 +16,10 @@ export default class Sshift extends View {
     if (!checking()) this.update(cx);
   }
 
-  update(cx, action) {
-    if (this.busy) return;
+  update(cx, action, revoke = false) {
+    if (this.busy && !revoke) return;
+    // A slow listing must neither delay revocation nor restore stale status.
+    const request = this.request = (this.request || 0) + 1;
     this.busy = true;
     this.message = "";
     cx.notify();
@@ -31,30 +33,35 @@ export default class Sshift extends View {
         const terminals = JSON.parse(live.stdout).terminals;
         const hosts = [];
         for (const m of JSON.parse(r.stdout).machines) {
+          if (request !== this.request) return;
           if (!m.via || !m.target.startsWith(via)) continue;
           const host = m.target.slice(via.length);
           if (!alias.test(host)) continue;
           for (const t of terminals) {
+            if (request !== this.request) return;
             const [machine, id] = t.address.split("/");
             if (machine !== m.name || !id || !/^t[a-zA-Z0-9]{1,32}$/.test(id)) continue;
             const result = await hc(["get", t.address, "--json"]);
             if (result.code) continue;
             const info = JSON.parse(result.stdout);
             const app = info.status?.app ?? info.argv?.[0]?.split("/").pop();
-            if (info.address !== t.address || !agents.includes(app) || !Number.isSafeInteger(info.created_ms) || info.created_ms <= 0) continue;
+            if (info.address !== t.address || !Number.isSafeInteger(info.created_ms) || info.created_ms <= 0) continue;
             const path = folder(host) + "/" + id + "-" + info.created_ms + ".preview";
             const state = await exec("/usr/bin/stat", ["-f", "%Fm %z %HT", path]);
             const [modified, size, ...type] = state.stdout.trim().split(" ");
             const age = Date.now() - Math.floor(Number(modified) * 1000);
             const regular = type.join(" ") === "Regular File" && size === "0";
-            hosts.push({ host, path, name: t.address + " · " + app, enabled: state.code === 0 && regular && age >= 0 && age < 15 * 60 * 1000 });
+            const enabled = state.code === 0 && regular && age >= 0 && age < 15 * 60 * 1000;
+            if (enabled || agents.includes(app)) {
+              hosts.push({ host, path, name: t.address + " · " + (app || "셸"), enabled });
+            }
           }
         }
-        this.hosts = hosts;
+        if (request === this.request) this.hosts = hosts;
       } catch (error) {
         this.message = String(error.message || error);
       } finally {
-        this.busy = false;
+        if (request === this.request) this.busy = false;
         cx.notify();
       }
     });
@@ -86,7 +93,7 @@ export default class Sshift extends View {
         ? await exec("/bin/rm", ["-f", path])
         : await exec("/usr/bin/touch", [path]);
       if (result.code) throw Error("예측 설정을 저장하지 못했습니다.");
-    });
+    }, enabled);
   }
 
   render() {
@@ -110,7 +117,8 @@ export default class Sshift extends View {
       .child(v_flex().id("hosts").max_h(250).overflow_y_scroll().gap(8)
         .children(this.hosts.map(m => h_flex().items_center()
           .child(div().flex_1().text_size(13).child(m.name))
-          .child(button(m.name, m.enabled ? "예측 끄기" : "15분 허용", cx => this.toggle(m, cx), m.enabled)))))
-      .child(note("예측 중에는 입력이 먼저 보입니다. 인증 전에 끄세요. 켜면 다음 입력창 갱신부터 적용됩니다."));
+          .child(this.busy && !m.enabled ? note("확인 중…") :
+            button(m.name, m.enabled ? "허용 취소" : "15분 허용", cx => this.toggle(m, cx), m.enabled)))))
+      .child(note("목록은 허용 상태를 표시합니다. 셸에서 앱을 시작했다면 탭을 다시 연결하세요. 인증 전에는 허용을 취소하세요."));
   }
 }

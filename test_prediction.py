@@ -21,7 +21,7 @@ def redraw(agent, text=""):
         body = "\033[6;1H  GPT-example\033[4;1H› " + (text or PLACEHOLDER)
     else:
         bar = "─" * 60
-        body = "\033[3;1H" + bar + "\033[5;1H" + bar + "\033[4;1H❯\xa0" + text
+        body = "\033[3;1H" + bar + "\033[5;1H" + bar + "\033[6;1H? for shortcuts\033[4;1H❯\xa0" + text
     return (
         "\033[?2026h\033[?25l\033[2J"
         + body

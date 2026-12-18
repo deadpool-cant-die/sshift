@@ -28,25 +28,34 @@ struct View {
     rows: u16,
     cols: u16,
     preview: Option<Preview>,
+    enabled: bool,
     extra: u64,
     first_paint: bool,
     held: Option<(Instant, Vec<u8>)>,
 }
 
 impl View {
-    fn reset(&mut self, enabled: bool) {
-        self.preview = (enabled
-            && (3..=512).contains(&self.rows)
-            && (4..=1024).contains(&self.cols)
-            && usize::from(self.rows) * usize::from(self.cols) <= 131072)
-            .then(|| Preview::new(self.agent, "auto", self.rows, self.cols));
+    fn resize(&mut self) {
+        if !(3..=512).contains(&self.rows)
+            || !(4..=1024).contains(&self.cols)
+            || usize::from(self.rows) * usize::from(self.cols) > 131072
+        {
+            self.preview = None;
+        } else if let Some(p) = &mut self.preview {
+            p.resize(self.rows, self.cols);
+        } else {
+            self.preview = Some(Preview::new(self.agent, "auto", self.rows, self.cols));
+        }
     }
 
     fn refresh(&mut self, out: &mut Queue, ch: u32) {
         let enabled = permitted(self.permit.as_deref());
-        if enabled != self.preview.is_some() {
+        if enabled != self.enabled {
             self.clear(out, ch);
-            self.reset(enabled);
+            if let Some(p) = &mut self.preview {
+                p.reset_input();
+            }
+            self.enabled = enabled;
         }
     }
 
@@ -81,6 +90,8 @@ pub(super) struct Link {
     pub(super) remote: Queue,
     base: Option<PathBuf>,
     next_scan: Option<Instant>,
+    framed: [bool; 2],
+    hello_id: Option<Value>,
 }
 
 impl Link {
@@ -147,11 +158,12 @@ impl Link {
             rows,
             cols,
             preview: None,
+            enabled: false,
             extra: 0,
             first_paint: true,
             held: None,
         };
-        view.reset(permitted(view.permit.as_deref()));
+        view.resize();
         self.views.insert(ch, view);
         Some(())
     }
@@ -197,6 +209,13 @@ impl Link {
         }
         if kind == DATA && !data.is_empty() {
             if let Some(p) = &mut view.preview {
+                if !view.enabled {
+                    // Keep remote context across grants. Never parse denied keystrokes.
+                    if incoming {
+                        p.observe(data);
+                    }
+                    return send(dest, ch, kind, data);
+                }
                 if incoming {
                     let rendered = p.screen(data);
                     // Herdr can attach mid-repaint. Hold only remote output until
@@ -238,7 +257,7 @@ impl Link {
             view.clear(&mut self.local, ch);
             view.cols = cols;
             view.rows = rows;
-            view.reset(permitted(view.permit.as_deref()));
+            view.resize();
         }
     }
 
@@ -273,14 +292,10 @@ impl Link {
         next
     }
 
-    pub(super) fn parse(
-        &mut self,
-        incoming: bool,
-        buf: &mut Vec<u8>,
-        framed: &mut bool,
-    ) -> io::Result<()> {
+    pub(super) fn parse(&mut self, incoming: bool, buf: &mut Vec<u8>) -> io::Result<()> {
         let mut rest = &buf[..];
-        while !*framed {
+        let side = usize::from(incoming);
+        while !self.framed[side] {
             let Some(end) = rest.iter().position(|&b| b == b'\n') else {
                 if rest.len() > 65536 {
                     return Err(io::Error::new(
@@ -300,10 +315,25 @@ impl Link {
             };
             out.extend(line);
             if let Ok(msg) = serde_json::from_slice::<Value>(line) {
-                *framed = msg[field]["framed"] == true && (incoming || msg["method"] == "hello");
+                let framed = msg[field]["framed"] == true;
+                if incoming {
+                    self.framed[side] = framed;
+                    if self
+                        .hello_id
+                        .as_ref()
+                        .is_some_and(|id| msg.get("id") == Some(id))
+                    {
+                        self.framed[0] = framed;
+                        self.hello_id = None;
+                    }
+                } else if framed && msg["method"] == "hello" {
+                    // Clients can pipeline frames, but a rejected hello returns to JSON.
+                    self.framed[side] = true;
+                    self.hello_id = msg.get("id").cloned();
+                }
             }
         }
-        while *framed && rest.len() >= 9 {
+        while self.framed[side] && rest.len() >= 9 {
             let n = u32::from_le_bytes(rest[5..9].try_into().unwrap()) as usize;
             if n > LIMIT {
                 return Err(io::Error::new(

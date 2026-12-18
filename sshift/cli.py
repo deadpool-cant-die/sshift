@@ -136,7 +136,7 @@ def relay(fd, wake, args):
                 termios.tcsetwinsize(fd, size)
                 if view is not None:
                     to_screen.extend(view.clear())
-                    view = new_view()
+                    view.resize(*size)
             if view is not None and view.pending and time.monotonic() >= view.until:
                 to_screen.extend(view.clear())
             if fd in ready:

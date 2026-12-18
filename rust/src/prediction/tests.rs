@@ -87,13 +87,15 @@ fn motion_enter_and_split_frames() {
 
 #[test]
 fn labels_block_until_prompt_repaint() {
-    for label in [
-        "Password:",
-        "Enter access_token:",
-        "PIN을 입력하세요",
-        "인증 코드:",
-        "API key:",
-    ] {
+    let cases: serde_json::Value =
+        serde_json::from_str(include_str!("../../credential_cases.json")).unwrap();
+    for code in cases["allow"].as_array().unwrap() {
+        let mut p = Preview::new(Agent::Codex, "auto", 10, 80);
+        p.screen(&prompt("codex", code.as_str().unwrap()));
+        assert!(!p.key(b"x").is_empty(), "{code}");
+    }
+    for label in cases["block"].as_array().unwrap() {
+        let label = label.as_str().unwrap();
         let mut p = Preview::new(Agent::named("codex").unwrap(), "auto", 10, 80);
         let frame = prompt("codex", "refresh token logic");
         p.screen(&frame);
@@ -249,5 +251,20 @@ fn delayed_sparse_cli_echo() {
         display.process(&p.clear());
         assert_eq!(display.screen().cursor_position(), (26, 4));
         assert_eq!(display.screen().contents(), p.parser.screen().contents());
+    }
+}
+
+#[test]
+fn empty_enter_without_echo_keeps_preview() {
+    for agent in ["codex", "claude", "agy"] {
+        let mut p = Preview::new(Agent::named(agent).unwrap(), "auto", 10, 80);
+        p.screen(&prompt(agent, ""));
+        assert!(p.key(b"\r").is_empty());
+        assert!(
+            !p.key(b"a").is_empty(),
+            "{agent}: no preview after empty Enter"
+        );
+        p.key(b"\r");
+        assert!(p.key(b"b").is_empty());
     }
 }

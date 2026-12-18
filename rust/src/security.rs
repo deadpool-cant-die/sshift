@@ -28,8 +28,8 @@ pub(crate) fn permitted(path: Option<&Path>) -> bool {
 pub(crate) fn sensitive(line: &str) -> bool {
     static WORD: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
-        r"(?i)(?:^|[^a-z0-9])(?:pass\s*(?:word|phrase|code|key)|secret|pin|otp|totp|2fa|mfa|token|api[ _-]*key|",
-        r"(?:access|secret|private)[ _-]*key|one[ -]*time(?:[ -]*code)?|",
+        r"(?i)(?:^|[^a-z0-9])(?:pass\s*(?:word|phrase|code|key)|pin|otp|totp|2fa|mfa|token|api[ _-]*key|",
+        r"(?:access|secret|private)[ _-]*key|secret|one[ -]*time(?:[ -]*code)?|",
         r"(?:verification|authentication|security|recovery|backup|login|device|confirmation)[ -]*code)|",
         r"비밀\s*번호|패스키|패스워드|암호|토큰|핀\s*번호|(?:인증|보안|일회용)\s*(?:번호|코드|문자)|",
         r"(?:API|비밀|개인)\s*키"

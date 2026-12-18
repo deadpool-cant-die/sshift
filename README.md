@@ -24,8 +24,8 @@ commands in the repository root.
 
 Open the Herdr command palette and search for **sshift**. Add an SSH alias to
 create a separate machine. After opening an agent terminal, choose
-**15분 허용** for that terminal to enable previews for 15 minutes.
-Use **예측 끄기** to revoke access. The original machine stays available. See [setup, checks and removal](rust/README.md).
+**15분 허용** to grant preview permission for 15 minutes. If you started the agent from a shell, reattach the tab first.
+Use **허용 취소** to revoke access. The original machine stays available. See [setup, checks and removal](rust/README.md).
 
 ## Python CLI
 

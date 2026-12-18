@@ -137,7 +137,6 @@ fn flush(fd: RawFd, bytes: &mut Vec<u8>) -> io::Result<bool> {
 fn relay(
     master: RawFd,
     mut view: Option<Preview>,
-    new_view: impl Fn(libc::winsize) -> Preview,
     mut dimensions: libc::winsize,
     show_pid: bool,
     mut wake: UnixStream,
@@ -213,7 +212,7 @@ fn relay(
                 dimensions = ws;
                 if let Some(v) = &mut view {
                     output.extend(v.clear());
-                    *v = new_view(ws);
+                    v.resize(ws.ws_row, ws.ws_col);
                 }
             }
         }
@@ -282,12 +281,10 @@ pub(crate) fn run(command: Command, agent: Agent, lang: &str, show_pid: bool) ->
         eprintln!("sshift pid={}", std::process::id());
     }
     let ws = size()?;
-    let new_view = |s: libc::winsize| Preview::new(agent, lang, s.ws_row, s.ws_col);
     let (mut child, master) = spawn(command, ws)?;
     let result = relay(
         master.as_raw_fd(),
-        Some(new_view(ws)),
-        new_view,
+        Some(Preview::new(agent, lang, ws.ws_row, ws.ws_col)),
         ws,
         show_pid,
         wake,

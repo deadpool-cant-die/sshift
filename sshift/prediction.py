@@ -10,13 +10,31 @@ from . import agy
 from .languages import PROFILES, width
 
 SENSITIVE = re.compile(
-    r"(?<![a-z0-9])(?:pass\s*(?:word|phrase|code)|pin|otp|totp|2fa|mfa|token|api[ _-]*key|"
-    r"(?:access|secret|private)[ _-]*key|one[ -]*time(?:[ -]*code)?|"
-    r"(?:verification|authentication|security|recovery|backup|login)[ -]*code)(?![a-z0-9])|"
-    r"비밀\s*번호|패스워드|암호|토큰|핀\s*번호|(?:인증|보안|일회용)\s*(?:번호|코드|문자)|"
+    r"(?<![a-z0-9])(?:pass\s*(?:word|phrase|code|key)|pin|otp|totp|2fa|mfa|token|api[ _-]*key|"
+    r"(?:access|secret|private)[ _-]*key|secret|one[ -]*time(?:[ -]*code)?|"
+    r"(?:verification|authentication|security|recovery|backup|login|device|confirmation)[ -]*code)(?![a-z0-9])|"
+    r"비밀\s*번호|패스키|패스워드|암호|토큰|핀\s*번호|(?:인증|보안|일회용)\s*(?:번호|코드|문자)|"
     r"(?:API|비밀|개인)\s*키",
     re.IGNORECASE,
 )
+
+
+REQUEST = re.compile(r"\b(?:enter|type|paste|provide|input|confirm|verify)\b", re.I)
+PREFIX = re.compile(r"(?:(?:access|secret|personal access|auth|security|login|user|your)[ _-]*)?", re.I)
+SUFFIX = re.compile(r"[:：=]|(?:을|를)?\s*입력|for\b.*[:：]", re.I)
+
+
+def sensitive(line):
+    line = line.strip()
+    for match in SENSITIVE.finditer(line):
+        before, after = line[:match.start()], line[match.end():]
+        if (
+            SUFFIX.match(after.lstrip())
+            or REQUEST.search(before)
+            or (not after and PREFIX.fullmatch(before.strip()))
+        ):
+            return True
+    return False
 
 
 @dataclass(frozen=True)
@@ -66,6 +84,11 @@ class Composer:
         self.pending = ""
         return restore
 
+    def resize(self, rows, cols):
+        self.terminal.resize(lines=rows, columns=cols)
+        self.sensitive_rows.clear()
+        self.terminal.dirty.update(range(rows))
+
     def draw(self):
         before = self.draft.text
         after = edit(before, self.pending)
@@ -111,6 +134,9 @@ class Composer:
         line = edit(self.draft.text, self.pending)
         if line is None or self.draft.start + width(line) >= cols - 1:
             return self.clear()
+        if sensitive("› " + line):
+            self.blocked = True
+            return self.clear()
         self.until = time.monotonic() + 1
         return self.restore + self.draw()
 
@@ -120,13 +146,13 @@ class Composer:
         # dirty. Compare an independent snapshot of immutable cells before reuse.
         saved = getattr(line, "_sshift_label", None)
         if saved is not None:
-            size, default, cells, sensitive = saved
+            size, default, cells, flagged = saved
             if size == columns and default == line.default and cells == line:
-                return sensitive
+                return flagged
         text = "".join(line[i].data for i in range(columns))
-        sensitive = bool(SENSITIVE.search(text))
-        line._sshift_label = (columns, line.default, line.copy(), sensitive)
-        return sensitive
+        flagged = sensitive(text)
+        line._sshift_label = (columns, line.default, line.copy(), flagged)
+        return flagged
 
     def check_labels(self):
         screen = self.terminal
@@ -135,7 +161,7 @@ class Composer:
                 self.sensitive_rows.add(y)
             else:
                 self.sensitive_rows.discard(y)
-        if self.sensitive_rows:
+        if any(abs(y - screen.cursor.y) <= 3 for y in self.sensitive_rows):
             self.blocked = True
         elif self.blocked and screen.cursor.y in screen.dirty and self.read_prompt():
             self.blocked = False
@@ -211,19 +237,27 @@ class Composer:
         def row(n):
             return "".join(screen.buffer[n][i].data for i in range(screen.columns))
 
+        footer = [row(i).lower() for i in range(y + 2, min(y + 5, screen.lines))]
         line = row(y)
         above, below = row(y - 1), row(y + 1)
         if self.agent == "agy":
             if not (
                 line.startswith("> ")
+                and any("for shortcuts" in status for status in footer)
                 and screen.buffer[y][0].fg == "brightblue"
                 and above.startswith("─" * 8)
                 and below.startswith("─" * 8)
             ):
                 return None
         elif self.agent == "claude":
+            modes = ("auto mode", "accept edits", "plan mode", "bypass permissions")
             if not (
                 line.startswith(("❯\xa0", "❯ "))
+                and any(
+                    "for shortcuts" in status
+                    or ("shift+tab" in status and any(mode in status for mode in modes))
+                    for status in footer
+                )
                 and above.startswith("─" * 8)
                 and below.startswith("─" * 8)
             ):
@@ -234,12 +268,10 @@ class Composer:
                 and not above.strip()
                 and not below.strip()
                 and any(
-                    (
-                        "for shortcuts" in row(i)
-                        or "tab to queue message" in row(i)
-                        or row(i).strip().lower().startswith("gpt-")
-                    )
-                    for i in range(y + 2, min(y + 5, screen.lines))
+                    "for shortcuts" in status
+                    or "tab to queue message" in status
+                    or status.strip().startswith("gpt-")
+                    for status in footer
                 )
             ):
                 return None
@@ -277,6 +309,9 @@ class AgyView:
         self.direct = Composer("agy", lang, rows, cols)
         self.synchronized = False
 
+    def resize(self, rows, cols):
+        self.direct.resize(rows, cols)
+
     def screen(self, data, cols):
         # Keep tracking visible labels even when legacy agy consumes its own ACKs.
         direct = self.direct.screen(data, cols)
@@ -305,6 +340,11 @@ class AgyView:
     def key(self, data, cols):
         if self.direct.stream is None or self.direct.blocked or self.direct.incomplete:
             return self.view.clear()
+        if self.view is not self.direct:
+            line = edit(self.view.tail, self.view.pending + data.decode(errors="replace"))
+            if line and sensitive("› " + line):
+                self.direct.blocked = True
+                return self.view.clear()
         return self.view.key(data, cols)
 
 

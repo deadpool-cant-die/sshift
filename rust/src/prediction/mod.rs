@@ -130,12 +130,28 @@ impl Preview {
         self.clear()
     }
 
+    pub fn reset_input(&mut self) {
+        self.pending = Pending::default();
+        self.hint.clear();
+        self.frame.marker = false;
+        self.clear();
+    }
+
+    pub fn resize(&mut self, rows: u16, cols: u16) {
+        self.reset_input();
+        self.parser.screen_mut().set_size(rows.max(1), cols.max(1));
+    }
+
+    pub fn observe(&mut self, data: &[u8]) {
+        self.frame.feed(data, self.agent.marker());
+        self.parser.process(data);
+    }
+
     pub fn screen(&mut self, data: &[u8]) -> Vec<u8> {
         let mut out = std::mem::take(&mut self.restore);
         out.extend_from_slice(data);
 
-        self.frame.feed(data, self.agent.marker());
-        self.parser.process(data);
+        self.observe(data);
         if self.prompt == Prompt::Ready {
             self.prompt = Prompt::Unknown;
         }

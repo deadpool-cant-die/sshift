@@ -72,6 +72,17 @@ impl Preview {
         if self.pending.keys.chars().count() + text.chars().count() > 256 {
             return self.block();
         }
+        if submit
+            && text.is_empty()
+            && self.pending.keys.is_empty()
+            && self
+                .draft
+                .as_ref()
+                .is_some_and(|d| d.text.is_empty() && d.prior.is_empty())
+        {
+            // An empty Enter may produce no echo to acknowledge a submission.
+            return Vec::new();
+        }
         if !self.pending.push(text, submit, Instant::now()) {
             return self.clear();
         }

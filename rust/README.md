@@ -21,8 +21,9 @@ mod under `$HERDR_APP_HOME/mods` (default `~/.config/herdr-app/mods`).
    entry uses its own remote Core session named `sshift`.
 5. By default only remote output appears. To preview non-sensitive input,
    open **sshift · 입력 예측 설정** again and choose **15분 허용** for the
-   intended agent terminal. Wait for the agent to repaint its input area.
-   **예측 끄기** revokes the grant before the next input frame. A grant
+   intended agent terminal. This shows permission only. If the agent started
+   inside a shell, reattach the tab. Wait for the agent to repaint its input area.
+   **허용 취소** revokes the grant before the next input frame. A grant
    expires after 15 minutes and belongs to one host, terminal ID and creation
    time. Other viewers attached to that same terminal through this local
    relay share its setting. A different terminal starts with previews off.
@@ -69,6 +70,7 @@ cargo test --locked -- --include-ignored
 cargo clippy --locked --all-targets -- -D warnings
 cargo build --release --locked
 python3 test_pty.py target/release/sshift
+node test_mod.mjs
 herdr-app check "$PWD/herdr/sshift"
 ```
 

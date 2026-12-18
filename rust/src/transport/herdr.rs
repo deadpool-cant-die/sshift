@@ -36,10 +36,15 @@ fn watch(fd: RawFd, events: i16, active: bool) -> libc::pollfd {
     }
 }
 
-fn relay(remote_in: RawFd, remote_out: RawFd, base: Option<PathBuf>) -> io::Result<bool> {
+fn relay(
+    local_in: RawFd,
+    local_out: RawFd,
+    remote_in: RawFd,
+    remote_out: RawFd,
+    base: Option<PathBuf>,
+) -> io::Result<bool> {
     let mut link = Link::new(base);
     let mut buf = [Vec::new(), Vec::new()];
-    let mut framed = [false; 2];
     let mut eof = false;
     let mut bytes = [0u8; 65536];
     loop {
@@ -53,9 +58,13 @@ fn relay(remote_in: RawFd, remote_out: RawFd, base: Option<PathBuf>) -> io::Resu
         let until = link.tick(now, now + Duration::from_secs(1));
         let room = link.local.len() < 256 * 1024 && !eof;
         let mut fds = [
-            watch(0, libc::POLLIN, room && link.remote.len() < 256 * 1024),
+            watch(
+                local_in,
+                libc::POLLIN,
+                room && link.remote.len() < 256 * 1024,
+            ),
             watch(remote_out, libc::POLLIN, room),
-            watch(1, libc::POLLOUT, !link.local.is_empty()),
+            watch(local_out, libc::POLLOUT, !link.local.is_empty()),
             watch(remote_in, libc::POLLOUT, !eof && !link.remote.is_empty()),
         ];
         let timeout = until.saturating_duration_since(now).as_millis() as i32 + 1;
@@ -67,7 +76,7 @@ fn relay(remote_in: RawFd, remote_out: RawFd, base: Option<PathBuf>) -> io::Resu
             return Err(err);
         }
         if fds[2].revents != 0 {
-            flush(1, &mut link.local)?
+            flush(local_out, &mut link.local)?
         }
         if fds[3].revents != 0 {
             flush(remote_in, &mut link.remote)?
@@ -93,7 +102,7 @@ fn relay(remote_in: RawFd, remote_out: RawFd, base: Option<PathBuf>) -> io::Resu
                 break;
             }
             buf[i].extend_from_slice(&bytes[..n as usize]);
-            link.parse(i == 1, &mut buf[i], &mut framed[i])?;
+            link.parse(i == 1, &mut buf[i])?;
         }
     }
 }
@@ -133,7 +142,7 @@ pub fn run(args: Vec<String>) -> io::Result<i32> {
     let result = (|| {
         nonblocking(input.as_raw_fd())?;
         let old = nonblocking(1)?;
-        let result = relay(input.as_raw_fd(), output.as_raw_fd(), base);
+        let result = relay(0, 1, input.as_raw_fd(), output.as_raw_fd(), base);
         unsafe {
             libc::fcntl(1, libc::F_SETFL, old);
         }
@@ -151,4 +160,48 @@ pub fn run(args: Vec<String>) -> io::Result<i32> {
     Ok(status
         .code()
         .unwrap_or_else(|| 128 + status.signal().unwrap_or(1)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::os::unix::net::UnixStream;
+
+    #[test]
+    fn slow_viewer_receives_all_frames_before_eof() {
+        let (mut viewer, local) = UnixStream::pair().unwrap();
+        let (mut peer, remote) = UnixStream::pair().unwrap();
+        let mut data = b"{\"result\":{\"framed\":true}}\n".to_vec();
+        data.extend([7, 0, 0, 0, 0]);
+        const SIZE: u32 = 1 << 20;
+        data.extend(SIZE.to_le_bytes());
+        data.extend((0..SIZE).map(|i| (i % 251) as u8));
+        let expected = data.clone();
+        let writer = std::thread::spawn(move || {
+            peer.write_all(&data).unwrap();
+            peer.shutdown(std::net::Shutdown::Write).unwrap();
+        });
+        local.set_nonblocking(true).unwrap();
+        viewer
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let worker = std::thread::spawn(move || {
+            let fd = remote.as_raw_fd();
+            relay(local.as_raw_fd(), local.as_raw_fd(), fd, fd, None).unwrap()
+        });
+        let mut received = Vec::new();
+        let mut piece = [0; 1024];
+        loop {
+            let n = viewer.read(&mut piece).unwrap();
+            if n == 0 {
+                break;
+            }
+            received.extend_from_slice(&piece[..n]);
+        }
+        writer.join().unwrap();
+        assert!(worker.join().unwrap());
+        assert_eq!(received.len(), expected.len());
+        assert!(received == expected);
+    }
 }
