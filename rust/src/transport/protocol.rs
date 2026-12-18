@@ -1,0 +1,332 @@
+//! Herdr generation 1 framing, channel lifetime and display credit.
+use crate::agents::Agent;
+use crate::prediction::Preview;
+use crate::security::{permit_path, permitted};
+use serde_json::Value;
+use std::collections::{HashMap, VecDeque};
+use std::io::{self, ErrorKind};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+const DATA: u8 = 0;
+const CREDIT: u8 = 1;
+const CLOSE: u8 = 2;
+const RESIZE: u8 = 3;
+const LIMIT: usize = 16 << 20;
+pub(super) type Queue = VecDeque<u8>;
+
+fn send(out: &mut Queue, ch: u32, kind: u8, data: &[u8]) {
+    out.extend(ch.to_le_bytes());
+    out.push_back(kind);
+    out.extend((data.len() as u32).to_le_bytes());
+    out.extend(data);
+}
+
+struct View {
+    permit: Option<PathBuf>,
+    agent: Agent,
+    rows: u16,
+    cols: u16,
+    preview: Option<Preview>,
+    extra: u64,
+    first_paint: bool,
+    held: Option<(Instant, Vec<u8>)>,
+}
+
+impl View {
+    fn reset(&mut self, enabled: bool) {
+        self.preview = (enabled
+            && (3..=512).contains(&self.rows)
+            && (4..=1024).contains(&self.cols)
+            && usize::from(self.rows) * usize::from(self.cols) <= 131072)
+            .then(|| Preview::new(self.agent, "auto", self.rows, self.cols));
+    }
+
+    fn refresh(&mut self, out: &mut Queue, ch: u32) {
+        let enabled = permitted(self.permit.as_deref());
+        if enabled != self.preview.is_some() {
+            self.clear(out, ch);
+            self.reset(enabled);
+        }
+    }
+
+    fn display(&mut self, out: &mut Queue, ch: u32, data: &[u8], original: usize) {
+        self.extra += (data.len() - original) as u64;
+        for chunk in data.chunks(LIMIT) {
+            send(out, ch, DATA, chunk);
+        }
+    }
+
+    fn flush_snapshot(&mut self, out: &mut Queue, ch: u32) {
+        if let Some((_, bytes)) = self.held.take() {
+            send(out, ch, DATA, &bytes);
+            self.first_paint = false;
+        }
+    }
+
+    fn clear(&mut self, out: &mut Queue, ch: u32) {
+        self.flush_snapshot(out, ch);
+        if let Some(p) = &mut self.preview {
+            let restore = p.clear();
+            self.display(out, ch, &restore, 0);
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Link {
+    requests: HashMap<String, (u16, u16)>,
+    views: HashMap<u32, View>,
+    pub(super) local: Queue,
+    pub(super) remote: Queue,
+    base: Option<PathBuf>,
+    next_scan: Option<Instant>,
+}
+
+impl Link {
+    pub(super) fn new(base: Option<PathBuf>) -> Self {
+        Self {
+            base,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn flush_snapshots(&mut self) {
+        for (&ch, view) in &mut self.views {
+            view.flush_snapshot(&mut self.local, ch);
+        }
+    }
+
+    fn control(&mut self, incoming: bool, data: &[u8]) -> Option<()> {
+        // Large control payloads (e.g. file listings) do not need inspection.
+        if data.len() > 1 << 20 || (incoming && self.requests.is_empty()) {
+            return None;
+        }
+        let m: Value = serde_json::from_slice(data).ok()?;
+        let id = m.get("id")?;
+        if !(id.is_u64() || id.as_str().is_some_and(|s| s.len() <= 128)) {
+            return None;
+        }
+        let id = id.to_string();
+        if !incoming {
+            self.requests.remove(&id);
+            let args = &m["params"];
+            if m["method"] == "terminal.attach"
+                && self.requests.len() < 1024
+                && matches!(args.get("observe"), None | Some(Value::Bool(false)))
+            {
+                self.requests.insert(
+                    id,
+                    (
+                        args["rows"].as_u64()?.try_into().ok()?,
+                        args["cols"].as_u64()?.try_into().ok()?,
+                    ),
+                );
+            }
+            return Some(());
+        }
+        let (rows, cols) = self.requests.remove(&id)?;
+        let result = &m["result"];
+        let ch = u32::try_from(result["channel"].as_u64()?).ok()?;
+        if ch == 0
+            || self.views.len() >= 128
+            || self.views.contains_key(&ch)
+            || !m["error"].is_null()
+        {
+            return None;
+        }
+        let terminal = &result["terminal"];
+        // An immediate attach can precede the first agent status.
+        let app = terminal["status"]["app"]
+            .as_str()
+            .or_else(|| terminal["argv"][0].as_str()?.rsplit('/').next())?;
+        let agent = Agent::named(if app == "claude-code" { "claude" } else { app })?;
+        let mut view = View {
+            permit: permit_path(self.base.as_deref(), terminal),
+            agent,
+            rows,
+            cols,
+            preview: None,
+            extra: 0,
+            first_paint: true,
+            held: None,
+        };
+        view.reset(permitted(view.permit.as_deref()));
+        self.views.insert(ch, view);
+        Some(())
+    }
+
+    fn frame(&mut self, incoming: bool, ch: u32, kind: u8, data: &[u8]) {
+        if incoming && kind != DATA {
+            if let Some(view) = self.views.get_mut(&ch) {
+                view.flush_snapshot(&mut self.local, ch);
+            }
+        }
+        if kind == CLOSE {
+            self.views.remove(&ch);
+        }
+        if kind == DATA {
+            if let Some(view) = self.views.get_mut(&ch) {
+                view.refresh(&mut self.local, ch);
+            }
+        }
+        let dest = if incoming {
+            &mut self.local
+        } else {
+            &mut self.remote
+        };
+        if ch == 0 {
+            send(dest, ch, kind, data);
+            if kind == DATA {
+                self.control(incoming, data);
+            }
+            return;
+        }
+        let Some(view) = self.views.get_mut(&ch) else {
+            return send(dest, ch, kind, data);
+        };
+        if !incoming && kind == CREDIT && data.len() == 4 && view.extra > 0 {
+            // The viewer credits previews too. Only the balance belongs to SSH.
+            let n = u32::from_le_bytes(data.try_into().unwrap());
+            let local = view.extra.min(n as u64);
+            view.extra -= local;
+            if n as u64 > local {
+                send(dest, ch, CREDIT, &(n - local as u32).to_le_bytes());
+            }
+            return;
+        }
+        if kind == DATA && !data.is_empty() {
+            if let Some(p) = &mut view.preview {
+                if incoming {
+                    let rendered = p.screen(data);
+                    // Herdr can attach mid-repaint. Hold only remote output until
+                    // the prompt is usable, never keys typed into an unknown field.
+                    if view.first_paint
+                        && view.agent == Agent::Codex
+                        && p.synchronizing()
+                        && view.held.as_ref().map_or(0, |(_, b)| b.len()) + rendered.len() <= 65536
+                    {
+                        let (_, bytes) = view.held.get_or_insert_with(|| {
+                            (Instant::now() + Duration::from_millis(120), Vec::new())
+                        });
+                        bytes.extend(rendered);
+                        return;
+                    }
+                    view.first_paint = false;
+                    if let Some((_, mut bytes)) = view.held.take() {
+                        let original = bytes.len() + data.len();
+                        bytes.extend(rendered);
+                        view.display(&mut self.local, ch, &bytes, original);
+                    } else {
+                        view.display(&mut self.local, ch, &rendered, data.len());
+                    }
+                } else {
+                    send(&mut self.remote, ch, kind, data);
+                    let preview = p.key(data);
+                    view.display(&mut self.local, ch, &preview, 0);
+                }
+                return;
+            }
+        }
+        send(dest, ch, kind, data);
+        if kind == RESIZE && data.len() == 4 {
+            let cols = u16::from_le_bytes([data[0], data[1]]);
+            let rows = u16::from_le_bytes([data[2], data[3]]);
+            if (cols, rows) == (view.cols, view.rows) {
+                return;
+            }
+            view.clear(&mut self.local, ch);
+            view.cols = cols;
+            view.rows = rows;
+            view.reset(permitted(view.permit.as_deref()));
+        }
+    }
+
+    pub(super) fn tick(&mut self, now: Instant, mut next: Instant) -> Instant {
+        // Check the active channel on every data frame. Scan idle channels only once per second.
+        let scan = self.next_scan.is_none_or(|deadline| now >= deadline);
+        if scan {
+            self.next_scan = Some(now + Duration::from_secs(1));
+        }
+        if let Some(deadline) = self.next_scan {
+            next = next.min(deadline);
+        }
+        for (&ch, view) in &mut self.views {
+            if let Some((deadline, _)) = view.held {
+                if deadline <= now {
+                    view.flush_snapshot(&mut self.local, ch);
+                } else {
+                    next = next.min(deadline);
+                }
+            }
+            if scan {
+                view.refresh(&mut self.local, ch);
+            }
+            if let Some(deadline) = view.preview.as_ref().and_then(Preview::deadline) {
+                if deadline <= now {
+                    view.clear(&mut self.local, ch)
+                } else {
+                    next = next.min(deadline)
+                }
+            }
+        }
+        next
+    }
+
+    pub(super) fn parse(
+        &mut self,
+        incoming: bool,
+        buf: &mut Vec<u8>,
+        framed: &mut bool,
+    ) -> io::Result<()> {
+        let mut rest = &buf[..];
+        while !*framed {
+            let Some(end) = rest.iter().position(|&b| b == b'\n') else {
+                if rest.len() > 65536 {
+                    return Err(io::Error::new(
+                        ErrorKind::InvalidData,
+                        "oversized Herdr hello",
+                    ));
+                }
+                break;
+            };
+            let line = &rest[..=end];
+            rest = &rest[end + 1..];
+            // hc probes a new machine with an unframed hello before attaching.
+            let (out, field) = if incoming {
+                (&mut self.local, "result")
+            } else {
+                (&mut self.remote, "params")
+            };
+            out.extend(line);
+            if let Ok(msg) = serde_json::from_slice::<Value>(line) {
+                *framed = msg[field]["framed"] == true && (incoming || msg["method"] == "hello");
+            }
+        }
+        while *framed && rest.len() >= 9 {
+            let n = u32::from_le_bytes(rest[5..9].try_into().unwrap()) as usize;
+            if n > LIMIT {
+                return Err(io::Error::new(
+                    ErrorKind::InvalidData,
+                    "oversized Herdr frame",
+                ));
+            }
+            if rest.len() < n + 9 {
+                break;
+            }
+            self.frame(
+                incoming,
+                u32::from_le_bytes(rest[..4].try_into().unwrap()),
+                rest[4],
+                &rest[9..9 + n],
+            );
+            rest = &rest[9 + n..];
+        }
+        buf.drain(..buf.len() - rest.len());
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+#[path = "herdr_tests.rs"]
+mod tests;

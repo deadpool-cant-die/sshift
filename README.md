@@ -6,7 +6,8 @@ up, sshift reconciles the preview with the terminal output.
 
 **Experimental and under active development.** Prompt recognition depends
 on the CLI version and terminal layout. Use a disposable workspace for your
-first run. For sensitive sessions, start with `--no-predict`.
+first run. **Starting with 0.2.0, local predictions are off by default.**
+Use `--predict` for non-sensitive typing. Keep previews off for authentication.
 
 ## Rust CLI and Herdr App on macOS
 
@@ -22,8 +23,9 @@ commands in the repository root.
 ```
 
 Open the Herdr command palette and search for **sshift**. Add an SSH alias to
-create a separate machine with prediction enabled. Use **켜짐 · 끄기** to turn
-it off. The original machine stays available. See [setup, checks and removal](rust/README.md).
+create a separate machine. After opening an agent terminal, choose
+**15분 허용** for that terminal to enable previews for 15 minutes.
+Use **예측 끄기** to revoke access. The original machine stays available. See [setup, checks and removal](rust/README.md).
 
 ## Python CLI
 
@@ -32,22 +34,22 @@ machine needs the selected CLI on its non-interactive PATH. No remote helper
 or terminal manager is required.
 
 ```sh
-pipx install 'git+https://github.com/justn-hyeok/sshift.git@v0.1.1'
+pipx install 'git+https://github.com/justn-hyeok/sshift.git@v0.2.0'
 sshift --help
 ```
 
-## First session
+## First Python session
 
 Replace `my-host` with a known SSH host. Confirm that noninteractive SSH
 authentication already works. Each invocation starts a new CLI process.
 
 ```sh
-sshift my-host -- codex
-sshift --lang ko my-host -- claude
-sshift --lang en my-host -- agy
+sshift --predict my-host -- codex
+sshift --predict --lang ko my-host -- claude
+sshift --predict --lang en my-host -- agy
 ```
 
-To try a locally installed CLI without SSH, run `sshift --local -- codex`.
+To try a locally installed CLI without SSH, run `sshift --predict --local -- codex`.
 SSH runs in batch mode. Existing sessions and automatic reconnection are
 outside the scope of this release.
 
@@ -91,7 +93,7 @@ logging. Avoid entering secrets in a chat prompt.
 
 ### Turn off prediction during a session
 
-Start with `sshift --show-pid my-host -- claude`. From a second **local**
+Start with `sshift --predict --show-pid my-host -- claude`. From a second **local**
 terminal, send `kill -USR1 PID` using the numeric sshift PID printed at launch.
 Confirm the process is still the same running wrapper. Wait for
 `sshift prediction off` on standard error before typing sensitive input.

@@ -1,6 +1,8 @@
+mod agents;
 mod cli;
-mod link;
-mod preview;
+mod prediction;
+mod security;
+mod transport;
 
 fn main() {
     let mut args: Vec<_> = std::env::args().skip(1).collect();
@@ -12,7 +14,7 @@ fn main() {
         && args.get(1).map(String::as_str) != Some("--")
     {
         args.remove(0);
-        link::run(args)
+        transport::herdr::run(args)
     } else {
         cli::run(args)
     };

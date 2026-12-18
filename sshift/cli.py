@@ -18,11 +18,18 @@ def command(argv):
     parser.add_argument("--local", action="store_true", help="run the agent directly")
     privacy = parser.add_mutually_exclusive_group()
     privacy.add_argument(
+        "--predict",
+        dest="no_predict",
+        action="store_false",
+        help="preview non-sensitive input locally for this session",
+    )
+    privacy.add_argument(
         "--no-predict",
         action="store_true",
         help="exec the target without preview or a local PTY relay",
     )
-    privacy.add_argument(
+    parser.set_defaults(no_predict=True)
+    parser.add_argument(
         "--show-pid",
         action="store_true",
         help="print wrapper PID to stderr and acknowledge SIGUSR1 (turn prediction off for the session)",
@@ -30,6 +37,8 @@ def command(argv):
     parser.add_argument("host", nargs="?")
     parser.add_argument("agent", choices=("codex", "claude", "agy"))
     args = parser.parse_args(argv)
+    if args.show_pid and args.no_predict:
+        parser.error("--show-pid requires --predict")
     if args.local:
         if args.host is not None:
             parser.error("--local takes no host")

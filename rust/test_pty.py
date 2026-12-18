@@ -26,11 +26,22 @@ def peer():
     frame = (f"\033[3;1H{bar}\033[5;1H{bar}\033[6;1H? for shortcuts"
              f"\033[4;1H{marker}{hint}\033[4;3H")
     os.write(1, frame.encode())
-    wanted = KEYS + MOTION + b"Z!"
+    if os.getenv("SSHIFT_TEST_HIDDEN"):
+        data = bytearray()
+        while len(data) < len(KEYS):
+            data.extend(os.read(0, 128))
+        assert data == KEYS
+        os.write(1, b"received")
+        return
+    wanted = KEYS + MOTION + b"Z?"
     data = bytearray()
     while len(data) < len(wanted):
         data.extend(os.read(0, 128))
     assert data == wanted
+    os.write(1, b"\033[2;1HPassword:\033[4;3H")
+    assert os.read(0, 1) == b"Q"
+    os.write(1, b"\033[2J" + frame.encode())
+    assert os.read(0, 1) == b"!"
     os.write(1, b"received")
 
 
@@ -52,8 +63,21 @@ def exercise(binary, path, agent):
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 120, 0, 0))
     saved = termios.tcgetattr(slave)
-    with subprocess.Popen([binary, "--show-pid", "--local", "--", agent],
-                          env={**os.environ, "PATH": str(path) + ":" + os.environ["PATH"]},
+    env = {**os.environ, "PATH": str(path) + ":" + os.environ["PATH"]}
+    with subprocess.Popen([binary, "--local", "--", agent],
+                          env={**env, "SSHIFT_TEST_HIDDEN": "1"},
+                          stdin=slave, stdout=slave, stderr=slave) as child:
+        try:
+            expect(master, b"\033[4;3H")
+            os.write(master, KEYS)
+            assert expect(master, b"received") == b"received"
+            assert child.wait(timeout=5) == 0
+        finally:
+            if child.poll() is None:
+                child.kill()
+            termios.tcsetattr(slave, termios.TCSANOW, saved)
+    with subprocess.Popen([binary, "--predict", "--show-pid", "--local", "--", agent],
+                          env=env,
                           stdin=slave, stdout=slave, stderr=slave) as child:
         try:
             expect(master, b"\033[4;3H")
@@ -61,13 +85,17 @@ def exercise(binary, path, agent):
             expect(master, KEYS)
             if agent == "codex":
                 # No remote echo yet. Neither the delay nor a partial report should erase the draft.
-                assert not select.select([master], [], [], 1.2)[0]
+                assert not select.select([master], [], [], 4.0)[0]
                 os.write(master, MOTION[:4])
                 assert not select.select([master], [], [], 0.1)[0]
                 os.write(master, MOTION[4:] + b"Z")
             else:
                 os.write(master, MOTION + b"Z")
             expect(master, b"Z")
+            os.write(master, b"?")
+            expect(master, b"Password:\033[4;3H")
+            os.write(master, b"Q")
+            assert b"Q" not in expect(master, b"\033[4;3H")
             child.send_signal(signal.SIGUSR1)
             expect(master, b"sshift prediction off")
             os.write(master, b"!")

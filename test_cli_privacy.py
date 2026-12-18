@@ -28,6 +28,22 @@ class ManualPrivacy(unittest.TestCase):
             execute.assert_called_once_with(argv[0], argv)
             fork.assert_not_called()
 
+    def test_default_does_not_start_preview_relay(self):
+        for argv in (["host", "--", "codex"], ["--local", "claude"], ["--local", "agy"]):
+            with (
+                patch.object(sys, "argv", ["sshift", *argv]),
+                patch("os.execvp", side_effect=SystemExit(0)) as execute,
+                patch("os.forkpty") as fork,
+                self.assertRaises(SystemExit),
+            ):
+                cli.main()
+            execute.assert_called_once()
+            fork.assert_not_called()
+        with redirect_stderr(self.stderr):
+            for flags in (["--predict", "--no-predict"], ["--show-pid"]):
+                with self.assertRaises(SystemExit):
+                    cli.command([*flags, "--local", "codex"])
+
     def test_signal_handler_installed_before_pid_is_shown(self):
         original = signal.getsignal(signal.SIGUSR1)
 
@@ -39,7 +55,7 @@ class ManualPrivacy(unittest.TestCase):
 
         try:
             with (
-                patch.object(sys, "argv", ["sshift", "--show-pid", "--local", "codex"]),
+                patch.object(sys, "argv", ["sshift", "--predict", "--show-pid", "--local", "codex"]),
                 redirect_stderr(self.stderr),
                 patch("os.isatty", return_value=True),
                 patch("termios.tcgetattr"),
@@ -52,7 +68,7 @@ class ManualPrivacy(unittest.TestCase):
             signal.signal(signal.SIGUSR1, original)
 
     def test_disable_during_input_survives_resize(self):
-        args, _ = cli.command(["--show-pid", "--local", "codex"])
+        args, _ = cli.command(["--predict", "--show-pid", "--local", "codex"])
         events = iter(
             [
                 ([3], [], []),
