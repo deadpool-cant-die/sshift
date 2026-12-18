@@ -60,11 +60,21 @@ def edit(text, keys):
     return text
 
 
+class ComposerScreen(pyte.Screen):
+    marker_row = None
+
+    def draw(self, data):
+        if self.cursor.x == 0 and data.startswith(self.marker):
+            self.marker_row = self.cursor.y
+        super().draw(data)
+
+
 class Composer:
     def __init__(self, agent, lang, rows, cols):
         self.agent = agent
         self.language = PROFILES[lang]
-        self.terminal = pyte.Screen(cols, rows)
+        self.terminal = ComposerScreen(cols, rows)
+        self.terminal.marker = {"codex": "›", "claude": "❯", "agy": ">"}[agent]
         self.stream = pyte.ByteStream(self.terminal)
         self.draft = None
         self.pending = ""
@@ -85,6 +95,8 @@ class Composer:
         return restore
 
     def resize(self, rows, cols):
+        self.blocked = True
+        self.terminal.marker_row = None
         self.terminal.resize(lines=rows, columns=cols)
         self.sensitive_rows.clear()
         self.terminal.dirty.update(range(rows))
@@ -120,6 +132,8 @@ class Composer:
 
     def key(self, data, cols):
         if self.incomplete:
+            self.blocked = True
+            self.terminal.marker_row = None
             return self.clear()
         if not self.draft:
             return b""
@@ -163,8 +177,7 @@ class Composer:
                 self.sensitive_rows.discard(y)
         if any(abs(y - screen.cursor.y) <= 3 for y in self.sensitive_rows):
             self.blocked = True
-        elif self.blocked and screen.cursor.y in screen.dirty and self.read_prompt():
-            self.blocked = False
+            screen.marker_row = None
         screen.dirty.clear()
 
     def screen(self, data, cols):
@@ -177,11 +190,11 @@ class Composer:
                 not self.stream._taking_plain_text
                 or self.stream.utf8_decoder.getstate()[0]
                 or 2026 << 5 in self.terminal.mode
-                or (self.agent == "agy" and self.terminal.cursor.hidden)
+                or self.terminal.cursor.hidden
             )
-            if self.blocked:
-                return self.clear() + data
             if self.incomplete:
+                if self.blocked:
+                    return self.clear() + data
                 # Direct agy hides its cursor for the duration of a repaint.
                 # Keep the visible preview until the parser reaches a safe boundary.
                 if (
@@ -193,6 +206,12 @@ class Composer:
                     return b""
                 return self.clear() + data
             current = self.read_prompt()
+            marker = self.terminal.marker_row
+            self.terminal.marker_row = None
+            if not current or (self.blocked and marker != current.row):
+                self.blocked = True
+                return self.clear() + data
+            self.blocked = False
         except (
             ValueError,
             TypeError,
@@ -338,7 +357,10 @@ class AgyView:
         return self.view.clear()
 
     def key(self, data, cols):
-        if self.direct.stream is None or self.direct.blocked or self.direct.incomplete:
+        if self.direct.incomplete:
+            self.direct.blocked = True
+            self.direct.terminal.marker_row = None
+        if self.direct.stream is None or self.direct.blocked:
             return self.view.clear()
         if self.view is not self.direct:
             line = edit(self.view.tail, self.view.pending + data.decode(errors="replace"))

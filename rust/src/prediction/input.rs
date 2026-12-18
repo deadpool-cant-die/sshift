@@ -23,7 +23,14 @@ pub(super) struct Fragments {
 
 impl Preview {
     pub fn key(&mut self, data: &[u8]) -> Vec<u8> {
-        if !self.recognized() || self.pending.submitting || data.is_empty() {
+        if !self.recognized() {
+            // Input during an incomplete repaint can belong to another field.
+            if !REPORT.replace_all(data, &b""[..]).is_empty() {
+                return self.block();
+            }
+            return Vec::new();
+        }
+        if self.pending.submitting || data.is_empty() {
             return Vec::new();
         }
         // Only the preview joins split reports. SSH already received the original bytes.

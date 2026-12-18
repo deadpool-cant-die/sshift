@@ -399,3 +399,22 @@ fn rejected_hello_allows_unframed_retry() {
     assert_eq!(link.remote, [hello.as_slice(), retry].concat());
     assert_eq!(link.local, rejected.as_slice());
 }
+
+#[test]
+fn fresh_grant_cannot_reuse_old_composer() {
+    let mut link = Link::default();
+    let grant = attach(&mut link);
+    let path = grant.0.join("t2-123.preview");
+    std::fs::remove_file(&path).unwrap();
+    let frame = "\x1b[3;1H────────\x1b[5;1H────────\x1b[6;1H? for shortcuts\x1b[4;1H❯ ";
+    link.frame(true, 2, DATA, frame.as_bytes());
+    std::fs::write(path, b"").unwrap();
+    link.frame(true, 2, DATA, b"\x1b[4;3H");
+    link.local.clear();
+    link.frame(false, 2, DATA, b"q");
+    assert!(link.local.is_empty(), "stale prompt reused across grant");
+    link.frame(true, 2, DATA, frame.as_bytes());
+    link.local.clear();
+    link.frame(false, 2, DATA, b"z");
+    assert_eq!(link.local.back(), Some(&b'z'));
+}

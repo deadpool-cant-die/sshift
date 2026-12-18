@@ -34,7 +34,7 @@ machine needs the selected CLI on its non-interactive PATH. No remote helper
 or terminal manager is required.
 
 ```sh
-pipx install 'git+https://github.com/justn-hyeok/sshift.git@v0.2.0'
+pipx install 'git+https://github.com/justn-hyeok/sshift.git@v0.2.1'
 sshift --help
 ```
 

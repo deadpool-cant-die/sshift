@@ -22,6 +22,7 @@ struct Layout<'a> {
 }
 
 pub(crate) struct Draft {
+    pub(crate) first: u16,
     pub(crate) prior: String,
     pub(crate) row: u16,
     pub(crate) text: String,
@@ -114,6 +115,7 @@ impl Agent {
             prior.push_str(cells(s, r, 2, cols).trim_end());
         }
         Some(Draft {
+            first,
             prior,
             row: y,
             text,

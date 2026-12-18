@@ -109,6 +109,9 @@ class Privacy(unittest.TestCase):
         view.screen(b"\033[10;1H\n\033[3;3H", COLS)
         self.assertEqual(view.key(b"~", COLS), b"")
         view.screen(b"\033[10;1H\n\033[2;3H", COLS)
+        # Scrolling the label away does not redraw the composer.
+        self.assertEqual(view.key(b"~", COLS), b"")
+        view.screen(redraw("claude"), COLS)
         self.assertIn(b"x", view.key(b"x", COLS))
 
     def test_credential_and_code_context(self):
@@ -138,3 +141,24 @@ class Privacy(unittest.TestCase):
         view = make_view("claude", "auto", ROWS, COLS)
         view.screen(redraw("claude").replace(b"? for shortcuts", b""), COLS)
         self.assertEqual(view.key(b"x", COLS), b"")
+
+    def test_stale_composer_cannot_rearm_preview(self):
+        for app, frame in SCREENS.items():
+            for change in (b"\033[2;1HPIN:\033[4;3H", b"\033[8;1Hdialog", b"\033[?25l"):
+                with self.subTest(app=app, change=change):
+                    view = start(app)
+                    view.screen(change, COLS)
+                    self.assertEqual(view.key(b"x", COLS), b"")
+                    view.screen(b"\033[?25h\033[2;1H\033[K\033[4;3H\033[K\033[4;3H", COLS)
+                    self.assertEqual(view.key(b"q", COLS), b"")
+                    view.screen(b"\033[2J" + frame, COLS)
+                    self.assertIn(b"y", view.key(b"y", COLS))
+
+    def test_resize_requires_fresh_composer(self):
+        view = start("codex")
+        view.clear()
+        view.resize(ROWS, COLS + 1)
+        view.screen(b"\033[4;3H", COLS + 1)
+        self.assertEqual(view.key(b"x", COLS + 1), b"")
+        view.screen(redraw("codex"), COLS + 1)
+        self.assertIn(b"y", view.key(b"y", COLS + 1))

@@ -268,3 +268,22 @@ fn empty_enter_without_echo_keeps_preview() {
         assert!(p.key(b"b").is_empty());
     }
 }
+
+#[test]
+fn stale_composer_cannot_rearm_preview() {
+    for (agent, marker) in [("codex", "›"), ("claude", "❯"), ("agy", ">")] {
+        for change in ["\x1b[2;1HPIN:\x1b[4;3H", "\x1b[8;1Hdialog", "\x1b[?25l"] {
+            let mut p = Preview::new(Agent::named(agent).unwrap(), "auto", 10, 80);
+            p.screen(&prompt(agent, ""));
+            p.screen(change.as_bytes());
+            assert!(p.key(b"x").is_empty());
+            p.screen(format!("\x1b[?25h\x1b[2;1H\x1b[K\x1b[8;1H{marker}\x1b[4;3H").as_bytes());
+            assert!(
+                p.key(b"q").is_empty(),
+                "{agent}: unrelated marker rearmed preview"
+            );
+            p.screen(&prompt(agent, ""));
+            assert!(!p.key(b"y").is_empty(), "{agent}: did not recover");
+        }
+    }
+}

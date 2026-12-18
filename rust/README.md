@@ -37,6 +37,10 @@ a grant the relay never passes typed bytes to its preview renderer. The
 standalone CLI runs the underlying command directly unless you specify
 `--predict`. That flag enables previews for the lifetime of that invocation.
 
+After granting permission, resizing, or losing track of the input field,
+the relay waits for the agent to redraw its prompt at the input position.
+If only the cursor moves, you may see remote echo alone until the next redraw.
+
 When previews are enabled, credential detection is heuristic. A hidden
 input field can look identical to a normal prompt. Turn previews off before
 entering secrets. Disabling previews cannot erase previously displayed

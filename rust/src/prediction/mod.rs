@@ -30,16 +30,27 @@ enum Control {
 struct Frame {
     control: Control,
     sync: bool,
-    marker: bool,
+    marker: Option<u16>,
     tail: u32,
 }
 
 impl Frame {
-    fn feed(&mut self, bytes: &[u8], marker: u32) {
+    fn feed(&mut self, parser: &mut Parser, bytes: &[u8], marker: u32) {
         use Control::*;
-        for &b in bytes {
+        let mut start = 0;
+        for (i, &b) in bytes.iter().enumerate() {
             self.tail = ((self.tail << 8) | u32::from(b)) & 0xffffff;
-            self.marker |= self.tail == marker || (marker == 62 && b == b'>');
+            if (marker == 62 && b == b'>' && matches!(self.control, Text))
+                || (self.tail == marker && matches!(self.control, Utf8(1)))
+            {
+                // A title, history line or edit containing the same glyph is not a repaint.
+                parser.process(&bytes[start..=i]);
+                start = i + 1;
+                let (row, col) = parser.screen().cursor_position();
+                if col == 1 {
+                    self.marker = Some(row);
+                }
+            }
             self.control = match (&self.control, b) {
                 (String, 27) => StringEscape,
                 (StringEscape, b'\\') | (String, 7) => Text,
@@ -62,6 +73,7 @@ impl Frame {
                 _ => Text,
             };
         }
+        parser.process(&bytes[start..]);
     }
 }
 
@@ -126,15 +138,12 @@ impl Preview {
         self.prompt = Prompt::Blocked;
         self.pending = Pending::default();
         self.hint.clear();
-        self.frame.marker = false;
+        self.frame.marker = None;
         self.clear()
     }
 
     pub fn reset_input(&mut self) {
-        self.pending = Pending::default();
-        self.hint.clear();
-        self.frame.marker = false;
-        self.clear();
+        self.block();
     }
 
     pub fn resize(&mut self, rows: u16, cols: u16) {
@@ -143,8 +152,7 @@ impl Preview {
     }
 
     pub fn observe(&mut self, data: &[u8]) {
-        self.frame.feed(data, self.agent.marker());
-        self.parser.process(data);
+        self.frame.feed(&mut self.parser, data, self.agent.marker());
     }
 
     pub fn screen(&mut self, data: &[u8]) -> Vec<u8> {
@@ -167,15 +175,14 @@ impl Preview {
         if !matches!(self.frame.control, Control::Text) || self.frame.sync || s.hide_cursor() {
             return out;
         }
-        let repainted = std::mem::take(&mut self.frame.marker);
-
+        let Some(current) = self.agent.prompt(s, |c| self.supported(c)) else {
+            self.block();
+            return out;
+        };
+        let repainted = self.frame.marker.take() == Some(current.first);
         if self.prompt == Prompt::Blocked && !repainted {
             return out;
         }
-        let Some(current) = self.agent.prompt(s, |c| self.supported(c)) else {
-            self.clear();
-            return out;
-        };
         self.prompt = Prompt::Ready;
         if current.text.is_empty() || !current.prior.is_empty() {
             self.hint.clone_from(&current.hint);
