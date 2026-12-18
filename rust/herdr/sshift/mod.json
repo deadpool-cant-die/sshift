@@ -1,0 +1,8 @@
+{
+  "title": "sshift",
+  "place": "none",
+  "overlay": { "kind": "dialog", "width": 490 },
+  "palette": [
+    { "title": "sshift · 입력 예측 설정", "command": "mod.open", "args": { "name": "sshift" }, "words": "ssh remote prediction 한글" }
+  ]
+}

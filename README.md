@@ -8,14 +8,31 @@ up, sshift reconciles the preview with the terminal output.
 on the CLI version and terminal layout. Use a disposable workspace for your
 first run. For sensitive sessions, start with `--no-predict`.
 
-## Install
+## Rust CLI and Herdr App on macOS
+
+The native client and the Python prototype both install a command named
+`sshift`. Choose one. The Rust installer stops if its destination already exists.
+
+With a current Rust toolchain, OpenSSH and Herdr App installed, run these
+commands in the repository root.
+
+```sh
+./rust/install.sh
+~/.local/bin/sshift --version
+```
+
+Open the Herdr command palette and search for **sshift**. Add an SSH alias to
+create a separate machine with prediction enabled. Use **켜짐 · 끄기** to turn
+it off. The original machine stays available. See [setup, checks and removal](rust/README.md).
+
+## Python CLI
 
 Use Python 3.11+ on macOS or Linux with Git, pipx and OpenSSH. The remote
 machine needs the selected CLI on its non-interactive PATH. No remote helper
 or terminal manager is required.
 
 ```sh
-pipx install 'git+https://github.com/justn-hyeok/sshift.git@v0.1.0'
+pipx install 'git+https://github.com/justn-hyeok/sshift.git@v0.1.1'
 sshift --help
 ```
 
