@@ -13,6 +13,10 @@ static REPORT: LazyLock<regex::bytes::Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
+static PARTIAL_MOUSE: LazyLock<regex::bytes::Regex> = LazyLock::new(|| {
+    regex::bytes::Regex::new(r"(?-u)\x1b(?:\[(?:<[0-9]*(?:;[0-9]*){0,2}|M.{0,2})?)?\z").unwrap()
+});
+
 fn sensitive(line: &str) -> bool {
     static WORD: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
@@ -113,6 +117,7 @@ pub struct Preview {
     draft: Option<Draft>,
     hint: String,
     keys: String,
+    mouse: Vec<u8>,
     utf8: Vec<u8>,
     submitting: bool,
     restore: Vec<u8>,
@@ -162,6 +167,7 @@ impl Preview {
             draft: None,
             hint: String::new(),
             keys: String::new(),
+            mouse: Vec::new(),
             utf8: Vec::new(),
             submitting: false,
             restore: Vec::new(),
@@ -179,6 +185,7 @@ impl Preview {
 
     pub fn clear(&mut self) -> Vec<u8> {
         self.until = None;
+        self.mouse.clear();
         self.utf8.clear();
         // A timeout cancels drawing, but those edits still need a remote echo.
         if self.keys.is_empty() {
@@ -326,6 +333,20 @@ impl Preview {
         if !self.recognized() || self.submitting || data.is_empty() {
             return Vec::new();
         }
+        // Only the preview joins split reports. SSH already received the original bytes.
+        let mut prefix = std::mem::take(&mut self.mouse);
+        let mut data = if prefix.is_empty() {
+            data
+        } else {
+            prefix.extend_from_slice(data);
+            &prefix
+        };
+        if let Some(part) = PARTIAL_MOUSE.find(data) {
+            if part.len() <= 64 {
+                self.mouse.extend_from_slice(part.as_bytes());
+                data = &data[..part.start()];
+            }
+        }
         let input = REPORT.replace_all(data, &b""[..]);
         if input.is_empty() {
             return Vec::new();
@@ -362,7 +383,7 @@ impl Preview {
             return self.clear();
         }
         if !self.keys.is_empty() {
-            self.until = Some(Instant::now() + Duration::from_secs(if submit { 3 } else { 1 }));
+            self.until = Some(Instant::now() + Duration::from_secs(3));
         }
         if text.is_empty() {
             return Vec::new();
@@ -502,6 +523,19 @@ mod tests {
             assert!(p.key(b"Y").is_empty());
             p.screen(&prompt(agent, "helloXY"));
             assert!(!p.key(b"z").is_empty());
+        }
+    }
+
+    #[test]
+    fn split_mouse_keeps_the_next_preview() {
+        for report in [b"\x1b[<35;3;4M".as_slice(), b"\x1b[<0;3;4m", b"\x1b[MABC"] {
+            for split in 1..report.len() {
+                let mut p = Preview::new("codex", "auto", 10, 80);
+                p.screen(&prompt("codex", ""));
+                assert!(!p.key(b"x").is_empty());
+                assert!(p.key(&report[..split]).is_empty(), "split {split}");
+                assert_eq!(p.key(&[&report[split..], b"Z"].concat()), b"Z");
+            }
         }
     }
 

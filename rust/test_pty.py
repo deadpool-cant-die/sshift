@@ -59,7 +59,14 @@ def exercise(binary, path, agent):
             expect(master, b"\033[4;3H")
             os.write(master, KEYS)
             expect(master, KEYS)
-            os.write(master, MOTION + b"Z")
+            if agent == "codex":
+                # No remote echo yet. Neither the delay nor a partial report should erase the draft.
+                assert not select.select([master], [], [], 1.2)[0]
+                os.write(master, MOTION[:4])
+                assert not select.select([master], [], [], 0.1)[0]
+                os.write(master, MOTION[4:] + b"Z")
+            else:
+                os.write(master, MOTION + b"Z")
             expect(master, b"Z")
             child.send_signal(signal.SIGUSR1)
             expect(master, b"sshift prediction off")

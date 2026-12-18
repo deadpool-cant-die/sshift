@@ -584,6 +584,9 @@ mod tests {
         l.frame(false, 2, DATA, b"x");
         let deadline = l.views[&2].preview.as_ref().unwrap().deadline().unwrap();
         let painted = l.local.len();
+        let delayed = Instant::now() + Duration::from_millis(1200);
+        l.tick(delayed, false, delayed);
+        assert_eq!(l.local.len(), painted, "preview erased before echo");
         l.frame(false, 2, RESIZE, &[80, 0, 10, 0]);
         assert_eq!(
             l.views[&2].preview.as_ref().unwrap().deadline(),
